@@ -21,6 +21,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from alert_audio import beep_duration, beep_wav, is_new_sound, live_detection_sound_type
 from stream_bridge import ZMQIQReceiver, is_csv_iq_file, load_iq_file
 
 # -----------------------------------------------------------------------------
@@ -470,6 +471,11 @@ def init_state():
         "detections": deque(maxlen=300),
         "logs": deque(maxlen=300),
         "alerts": deque(maxlen=30),
+        "last_sound_type": None,
+        "alert_beep_pending": None,
+        "active_beep": None,
+        "active_beep_until": 0.0,
+        "alert_sound_enabled": True,
         "center_mhz": 433.92,
         "sample_rate_msps": 2.4,
         "window": 1024,
@@ -500,6 +506,10 @@ def reset_live_buffers():
     ss.spectrum_hist.clear()
     ss.waterfall.clear()
     ss.last_frame = None
+    ss.last_sound_type = None
+    ss.alert_beep_pending = None
+    ss.active_beep = None
+    ss.active_beep_until = 0.0
     for k in ("ema_unknown", "ema_threat"):
         ss.pop(k, None)
 
@@ -551,6 +561,7 @@ def tick_once():
         ss.last_frame = None
         ss.spectrum_hist.clear()
         ss.waterfall.clear()
+        ss.last_sound_type = None
 
 
 def push_frame(frame: RFFrame):
@@ -570,7 +581,14 @@ def push_frame(frame: RFFrame):
         "Detail": f"{frame.modulation} @ {frame.freq_mhz:.2f} MHz | unk {frame.unknown_pct:.0f}% | thr {frame.threat_label} | {frame.source_label}",
         "Input": frame.source,
     })
-    if frame.decision in ("COUNTER", "ALERT") or (frame.threat_label == "HIGH" and frame.unknown_pct > 60):
+    alert_active = frame.decision in ("COUNTER", "ALERT") or (
+        frame.threat_label == "HIGH" and frame.unknown_pct > 60
+    )
+    sound_type = live_detection_sound_type(frame.source, frame.decision)
+    if is_new_sound(sound_type, ss.last_sound_type):
+        ss.alert_beep_pending = (ss.tick, sound_type)
+    ss.last_sound_type = sound_type
+    if alert_active:
         ss.alerts.append({
             "ts": frame.ts, "decision": frame.decision, "input": frame.source,
             "detail": f"{frame.modulation} {frame.freq_mhz:.2f} MHz  unk={frame.unknown_pct:.0f}%  thr={frame.threat_label}",
@@ -793,6 +811,11 @@ with st.sidebar:
     ss.window = st.select_slider("Window size", options=[256, 512, 1024, 2048, 4096], value=int(ss.window))
     ss.max_rows = st.slider("Max log rows", 50, 1000, int(ss.max_rows), 10)
     ss.refresh_ms = st.slider("Live Refresh interval (ms)", 200, 2000, int(ss.refresh_ms), 50)
+    st.checkbox(
+        "Beep on new alert",
+        key="alert_sound_enabled",
+        help="Plays tones only for live GNU Radio ZMQ COUNTER and ALERT detections.",
+    )
     ss.zmq_addr = st.text_input("GNU Radio ZMQ address", value=ss.zmq_addr)
     with st.expander("GNU Radio / RTL-SDR setup"):
         render_zmq_guide()
@@ -956,6 +979,19 @@ def style_threat(val: str):
 
 
 def render_dashboard():
+    pending_beep = ss.pop("alert_beep_pending", None)
+    if pending_beep is not None and ss.alert_sound_enabled:
+        _, sound_type = pending_beep
+        ss.active_beep = sound_type
+        ss.active_beep_until = time.monotonic() + max(beep_duration(sound_type) + 0.5, 5.0)
+    elif pending_beep is not None:
+        ss.active_beep = None
+
+    active_beep = ss.active_beep
+    if active_beep is not None and time.monotonic() >= ss.active_beep_until:
+        ss.active_beep = None
+        active_beep = None
+
     frame = ss.last_frame
     latency = f"{frame.latency_ms} ms" if frame else "—"
 
@@ -1024,6 +1060,8 @@ def render_dashboard():
                 </div>""",
                 unsafe_allow_html=True,
             )
+            if active_beep is not None:
+                st.audio(beep_wav(active_beep), format="audio/wav", autoplay=True)
 
     # Row 2
     r2c1, r2c2, r2c3, r2c4 = st.columns(4)

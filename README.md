@@ -22,6 +22,7 @@ streamlit run app.py
 Dashboard controls (top navbar):
 - **Input source** — `Simulation` (synthetic demo), `File replay` (choose a capture or upload your own IQ file), or `GNU Radio ZMQ` (live complex-IQ input at `tcp://127.0.0.1:5555`).
 - **START / STOP** — starts or pauses acquisition. Charts freeze on the last frame when stopped.
+- **Advanced sidebar — Beep on new alert** — enables a loud alert tone and a distinct double-tone for `COUNTER` detections from the live GNU Radio ZMQ source only. Simulation and file replay remain silent.
 - **DOWNLOAD CSV** — exports signal observations, the decision log, or the last raw IQ window; rows include the input source.
 - The Streamlit toolbar (Deploy + `⋮` menu) stays visible; advanced settings live in the collapsed sidebar.
 
